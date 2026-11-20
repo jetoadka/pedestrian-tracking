@@ -2,4 +2,5 @@
 /inputs
 /outputs
 /data
+/models
 src/tracking/__pycache__/
