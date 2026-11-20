@@ -2,5 +2,5 @@
 /inputs
 /outputs
 /data
-/models
-src/tracking/__pycache__/
+/weights
+__pycache__/
