@@ -15,7 +15,7 @@ def run_detection(input_dir: Path, output_dir: Path, model: str, conf: float, im
     if not camera_dirs:
         raise FileNotFoundError(f"No camera folders found in {input_dir}")
 
-    detector = PedestrianDetector(model, conf, imgsz)
+    detector = PedestrianDetector(model, conf, imgsz, batch)
     output_dir.mkdir(parents=True, exist_ok=True)
 
     for camera_dir in camera_dirs:
