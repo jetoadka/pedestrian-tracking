@@ -119,7 +119,7 @@ def main() -> None:
         "--iou-threshold", type=float, default=0.5, help="IoU for IDF1 and MOTA (default 0.5)"
     )
     parser.add_argument(
-        "--output", type=Path, default=Path("outputs/evaluation/metrics1.json"), help="JSON report path"
+        "--output", type=Path, default=Path("outputs/evaluation/metrics.json"), help="JSON report path"
     )
     args = parser.parse_args()
     try:

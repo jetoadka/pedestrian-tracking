@@ -201,9 +201,9 @@ def main() -> None:
     parser.add_argument(
         "--output", type=Path, default=Path("outputs/global_tracks"), help="Global track directory"
     )
-    parser.add_argument("--threshold", type=float, default=0.75, help="Minimum cosine similarity")
+    parser.add_argument("--threshold", type=float, default=0.655, help="Minimum cosine similarity")
     parser.add_argument(
-        "--min-overlap", type=int, default=1, help="Minimum shared frames, 0 disables time filtering"
+        "--min-overlap", type=int, default=13, help="Minimum shared frames, 0 disables time filtering"
     )
     args = parser.parse_args()
     try:
