@@ -1,12 +1,8 @@
 pandas
 numpy
+scipy
 pyyaml
 
 supervision==0.25.1
 opencv-python
-
-torch
-torchvision
-torchreid
-gdown
-tensorboard
+trackeval==1.3.0
