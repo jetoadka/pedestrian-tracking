@@ -4,3 +4,9 @@ pyyaml
 
 supervision==0.25.1
 opencv-python
+
+torch
+torchvision
+torchreid
+gdown
+tensorboard
