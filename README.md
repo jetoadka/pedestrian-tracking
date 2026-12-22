@@ -1,0 +1,226 @@
+# Multi-camera pedestrian tracking on WILDTRACK
+
+This project tracks pedestrians across seven synchronized cameras. The main pipeline
+uses YOLO for detection, ByteTrack for tracking within each camera, and camera
+calibration to filter observations and link people across views. TrackEval scores
+the resulting identities against WILDTRACK annotations.
+
+**Detection → Tracking → Ground-plane filtering → Global association → Evaluation**
+
+## Setup
+
+Run commands from the project root using Python 3.10 or later. The reference
+run used Python 3.12. Install the tracking, filtering and evaluation dependencies
+from [requirements.txt](requirements.txt).
+
+```shell
+python -m pip install -r requirements.txt
+```
+
+For detection from images, also install Ultralytics. The detector accepts a
+model name or a local path to YOLO weights.
+
+```shell
+python -m pip install ultralytics
+```
+
+Keep the original WILDTRACK directory names and frame filenames. Each camera
+folder contains the undistorted images in capture order.
+
+```text
+Wildtrack_dataset/
+├── Image_subsets/
+│   ├── C1/
+│   ├── ...
+│   └── C7/
+├── calibrations/
+│   ├── intrinsic_zero/
+│   └── extrinsic/
+└── annotations_positions/
+```
+
+The commands below write to `outputs/wildtrack/`. Each stage reads the previous
+stage's output explicitly because the scripts have different default paths.
+Use a fresh output directory to keep multiple runs.
+
+- **Starting from images** — run all five steps in order.
+- **Using the saved detections** — skip step 1 and use `--input outputs/detections`
+  in step 2. This reproduces the reference run.
+- **Using existing global tracks** — go to step 5 and point `--tracks` at the
+  directory containing the seven global CSVs.
+
+## 1. Detection
+
+[run_detection.py](src/detection/run_detection.py) enumerates the camera
+directories and sorts the images by filename. [detector.py](src/detection/detector.py)
+runs YOLO on batches of images and keeps only the person class (class 0).
+
+```shell
+python src/detection/run_detection.py --input Wildtrack_dataset/Image_subsets --output outputs/wildtrack/detections --model yolov10m.pt --conf 0.1 --imgsz 1280 --batch 4
+```
+
+The command uses the detector's default model, confidence cutoff, image size and
+batch size. For an offline run, supply an available weights file with `--model`.
+
+**Output** — `outputs/wildtrack/detections/C1.csv` through `C7.csv`, with one
+row per detection and pixel coordinates for the top-left and bottom-right corners.
+
+```csv
+frame_id,x1,y1,x2,y2,confidence
+```
+
+`frame_id` is the zero-based index in the sorted image list. For example, frame
+index 1 corresponds to `00000005.png` in the supplied sequence. Keep this indexing
+consistent across cameras.
+
+## 2. Tracking within each camera
+
+[run_tracking.py](src/tracking/run_tracking.py) reads the detection CSVs and
+starts a separate [ByteTrack tracker](src/tracking/tracker.py) for each camera.
+It assigns a `local_track_id` and converts the box coordinates to width and height.
+The same local ID in two cameras can refer to different people.
+
+```shell
+python src/tracking/run_tracking.py --input outputs/wildtrack/detections --config configs/bytetrack.yaml --output outputs/wildtrack/tracks
+```
+
+The reference [ByteTrack configuration](configs/bytetrack.yaml) uses the following
+settings at WILDTRACK's 2 fps sampling rate.
+
+| Setting | Value |
+| --- | ---: |
+| `track_activation_threshold` | 0.40 |
+| `minimum_matching_threshold` | 0.75 |
+| `lost_track_buffer` | 15 |
+| `frame_rate` | 2 |
+| `minimum_consecutive_frames` | 1 |
+
+**Output** — `outputs/wildtrack/tracks/C1.csv` through `C7.csv`.
+
+```csv
+frame_id,local_track_id,x1,y1,w,h,conf
+```
+
+## 3. Ground-plane filtering
+
+[run_spatial_filter.py](src/tracking/run_spatial_filter.py) restricts observations
+to the monitored area. A camera may see pedestrians beyond WILDTRACK's
+annotation grid, where a correct detection can still count as a false positive.
+
+```shell
+python -m src.tracking.run_spatial_filter --dataset Wildtrack_dataset --tracks outputs/wildtrack/tracks --output outputs/wildtrack/filtered_local --margin 0
+```
+
+For each box, the filter estimates the pedestrian's feet at `(x1 + w/2, y1 + h)`.
+It uses that camera's undistorted intrinsics and extrinsics to project this point
+onto the ground plane at `Z = 0`. It keeps points in front of the camera within
+the 12 × 36 m area spanning X from −3 to 9 m and Y from −9 to 27 m.
+
+Filtering operates on individual rows and preserves the local IDs. A track can
+have gaps when a pedestrian crosses the boundary. Occlusion or a cropped box can
+shift the estimated foot position. Use `--margin 0.5` to expand each boundary
+by half a metre. This stage uses no ground-truth labels.
+
+**Output** — `outputs/wildtrack/filtered_local/` contains the retained camera
+CSVs and `filter_summary.json` with the input, retained and removed row counts.
+
+## 4. Appearance-based association with OSNet
+
+Use this alternative to step 4 to compare appearance matching with ground
+matching. [extractor.py](src/reid/extractor.py) extracts normalized OSNet
+features from pedestrian crops. [run_reid.py](src/reid/run_reid.py) averages
+them per local track and writes one pickle per camera. Supply the actual
+images and `weights/osnet_x1_0_msmt17.pth`. Regenerate the pickles whenever
+the input tracks change, since local IDs can be reassigned.
+
+Run the following after step 3.
+
+```shell
+python -m pip install torch torchvision torchreid==0.2.5 gdown tensorboard
+
+foreach ($camera in 1..7) {
+    python src/reid/run_reid.py --tracks "outputs/wildtrack/filtered_local/C$camera.csv" --images "Wildtrack_dataset/Image_subsets/C$camera" --model-path weights/osnet_x1_0_msmt17.pth --sample-step 1 --output "outputs/wildtrack/embeddings/C$camera.pkl"
+}
+
+python -m src.reid.run_association --tracks outputs/wildtrack/filtered_local --embeddings outputs/wildtrack/embeddings --output outputs/wildtrack/appearance_tracks --threshold 0.655 --min-overlap 13 --max-tracks-per-camera 0
+python -m src.evaluation.run_evaluation --dataset Wildtrack_dataset --tracks outputs/wildtrack/appearance_tracks --global-id-column global_track_id --output outputs/wildtrack/metrics_appearance.json
+```
+
+[run_association.py](src/reid/run_association.py) compares tracks by cosine
+similarity. The example requires a similarity of at least 0.655 and 13 common
+frames. Set `--min-overlap 0` to allow links without temporal overlap. With
+a cap of 1, the script uses Hungarian assignment for each camera pair. With
+a higher or unlimited cap, it considers eligible links in descending similarity
+order. Tracks without usable embeddings keep separate IDs.
+
+## 5. Evaluation
+
+[wildtrack.py](src/evaluation/wildtrack.py) aligns the camera CSVs with the
+annotation filenames and clips boxes to 1920 × 1080 pixels.
+[run_evaluation.py](src/evaluation/run_evaluation.py) uses
+[TrackEval](https://github.com/JonathonLuiten/TrackEval) to score 2D boxes
+in each camera view. Use the global ID column to measure cross-camera identity
+consistency.
+
+```shell
+python -m src.evaluation.run_evaluation --dataset Wildtrack_dataset --tracks outputs/wildtrack/global_tracks --global-id-column global_track_id --output outputs/wildtrack/metrics.json
+```
+
+**Output** — the console prints percentages. `outputs/wildtrack/metrics.json`
+stores scores as ratios and includes false positives (`FP`), missed detections
+(`FN`) and identity switches (`IDSW`).
+
+| Report section | What it measures |
+| --- | --- |
+| `cameras.C1` through `cameras.C7` | IDF1, HOTA and MOTA within each view. |
+| `combined` | Pooled camera statistics.|
+| `mtmc` | Cross-camera IDF1 and HOTA. Identities are shared across views, while boxes can match only within the same camera and frame. |
+
+**IDF1** measures how consistently detections carry the correct identity.
+**HOTA** balances detection and association accuracy over 19 IoU thresholds
+from 0.05 to 0.95. **MOTA** penalizes false positives, misses and ID switches.
+IDF1 and MOTA use an IoU threshold of 0.5 by default, configurable with
+`--iou-threshold`.
+
+Only cameras with a supplied CSV are scored. A header-only CSV represents
+a camera with no predictions. All labelled frames count, including empty ones.
+Predictions on unlabelled images are counted separately and skipped. Without
+the image folders, the evaluator assumes the standard WILDTRACK filename
+sequence `00000000`, `00000005`, and so on.
+
+### Reference results
+
+Running steps 2–5 on the saved detections gives the following results over
+400 labelled frames per camera. These settings were tuned on this sequence.
+New detections or a different sequence may change the scores.
+
+| Scope | IDF1 | HOTA | MOTA |
+| --- | ---: | ---: | ---: |
+| Cross-camera (`mtmc`) | 32.30% | 23.58% | — |
+| Combined | 40.58% | 31.11% | 24.64% |
+
+The filter retained 26,982 of 42,732 observations. Association mapped 2,265
+local tracks to 617 global IDs. The evaluator skipped 77 observations on
+unlabelled images. See the [saved metrics](outputs/evaluation/tracking_sweep/idf1_hota_balanced/metrics.json)
+and [configuration comparison](outputs/evaluation/tracking_sweep/README.md).
+
+### Compare against local IDs
+
+To measure the effect of global association, score the same filtered boxes
+with camera-local identities. The empty `--global-id-column=` argument keeps
+IDs separate across cameras. To inspect one camera, pass its CSV to `--tracks`.
+
+```shell
+python -m src.evaluation.run_evaluation --dataset Wildtrack_dataset --tracks outputs/wildtrack/filtered_local --global-id-column= --output outputs/wildtrack/metrics_local.json
+```
+
+## Optional modules
+
+### Inspect one camera
+
+[visualize.py](src/tracking/visualize.py) overlays bounding boxes and
+`local_track_id` values on a camera's frames and saves an MP4.
+
+```shell
+python src/tracking/visualize.py --tracks outputs/wildtrack/filtered_local/C1.csv --images Wildtrack_dataset/Image_subsets/C1 --output outputs/wildtrack/C1.mp4 --fps 2
+```
