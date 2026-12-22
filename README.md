@@ -89,10 +89,10 @@ settings at WILDTRACK's 2 fps sampling rate.
 
 | Setting | Value |
 | --- | ---: |
-| `track_activation_threshold` | 0.40 |
-| `minimum_matching_threshold` | 0.75 |
-| `lost_track_buffer` | 15 |
-| `frame_rate` | 2 |
+| `track_activation_threshold` | 0.30 |
+| `minimum_matching_threshold` | 0.72 |
+| `lost_track_buffer` | 4 |
+| `frame_rate` | 30 |
 | `minimum_consecutive_frames` | 1 |
 
 **Output** — `outputs/wildtrack/tracks/C1.csv` through `C7.csv`.

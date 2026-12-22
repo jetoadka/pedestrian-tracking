@@ -6,3 +6,11 @@ pyyaml
 supervision==0.25.1
 opencv-python
 trackeval==1.3.0
+
+torch
+torchvision
+torchreid
+gdown
+tensorboard
+
+ultralytics
