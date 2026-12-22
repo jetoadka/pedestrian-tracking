@@ -224,3 +224,14 @@ python -m src.evaluation.run_evaluation --dataset Wildtrack_dataset --tracks out
 ```shell
 python src/tracking/visualize.py --tracks outputs/wildtrack/filtered_local/C1.csv --images Wildtrack_dataset/Image_subsets/C1 --output outputs/wildtrack/C1.mp4 --fps 2
 ```
+
+### Inspect all cameras
+
+[visualize_multicam.py](src/tracking/visualize_multicam.py) places the seven
+views in one grid and labels boxes with `global_track_id`. A person linked across
+cameras keeps the same ID and color in every view. The empty part of the grid
+lists the IDs currently visible in two or more cameras.
+
+```shell
+python src/tracking/visualize_multicam.py --tracks outputs/wildtrack/global_tracks --images Wildtrack_dataset/Image_subsets --output outputs/wildtrack/multicam.mp4 --fps 2
+```
