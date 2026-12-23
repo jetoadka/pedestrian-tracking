@@ -126,8 +126,7 @@ CSVs and `filter_summary.json` with the input, retained and removed row counts.
 
 ## 4. Appearance-based association with OSNet
 
-Use this alternative to step 4 to compare appearance matching with ground
-matching. [extractor.py](src/reid/extractor.py) extracts normalized OSNet
+[extractor.py](src/reid/extractor.py) extracts normalized OSNet
 features from pedestrian crops. [run_reid.py](src/reid/run_reid.py) averages
 them per local track and writes one pickle per camera. Supply the actual
 images and `weights/osnet_x1_0_msmt17.pth`. Regenerate the pickles whenever
@@ -152,6 +151,32 @@ frames. Set `--min-overlap 0` to allow links without temporal overlap. With
 a cap of 1, the script uses Hungarian assignment for each camera pair. With
 a higher or unlimited cap, it considers eligible links in descending similarity
 order. Tracks without usable embeddings keep separate IDs.
+
+### Optional global ID timeout
+
+Both `run_association` and `run_ground_association` accept `--max-gap-frames N`.
+After forming the groups, the script collects the actual frames of each ID
+across **all cameras**. A sighting in any view keeps the ID active. If more
+than N consecutive frames are missing, the ID is permanently retired and
+the next observation receives a fresh ID. The local ID stays unchanged.
+
+At 2 fps, `--max-gap-frames 2` allows two missing frames (one second of
+missed observations). After a sighting at frame 10, a return at frame 13
+keeps the ID. A return at frame 14 gets a new ID if no view saw it in between.
+Set the limit to 0 for uninterrupted observations or omit it to disable
+expiry. The minimum pairwise overlap remains a separate condition.
+
+```shell
+python -m src.reid.run_association --tracks outputs/wildtrack/filtered_local --embeddings outputs/wildtrack/embeddings --output outputs/wildtrack/appearance_gap2 --threshold 0.655 --min-overlap 13 --max-tracks-per-camera 0 --max-gap-frames 2
+python -m src.evaluation.run_evaluation --tracks outputs/wildtrack/appearance_gap2 --global-id-column global_track_id --output outputs/wildtrack/metrics_gap2.json
+```
+
+In `associations.json`, `links` describes the original groups and `id_splits`
+records each retired ID, replacement and gap. Read the CSVs for the final
+frame-specific assignments, since even one local track can span an expiry.
+Apply spatial filtering first if only sightings inside the monitored area
+should count.
+
 
 ## 5. Evaluation
 
@@ -201,8 +226,7 @@ New detections or a different sequence may change the scores.
 
 The filter retained 26,982 of 42,732 observations. Association mapped 2,265
 local tracks to 617 global IDs. The evaluator skipped 77 observations on
-unlabelled images. See the [saved metrics](outputs/evaluation/tracking_sweep/idf1_hota_balanced/metrics.json)
-and [configuration comparison](outputs/evaluation/tracking_sweep/README.md).
+unlabelled images.
 
 ### Compare against local IDs
 

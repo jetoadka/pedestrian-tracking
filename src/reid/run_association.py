@@ -4,7 +4,7 @@ import argparse
 import csv
 import json
 import pickle
-from collections import Counter, defaultdict
+from collections import defaultdict
 from collections.abc import Iterator
 from itertools import combinations
 from pathlib import Path
@@ -159,8 +159,9 @@ def run_association(
     threshold: float = 0.75,
     min_overlap: int = 1,
     max_tracks_per_camera: int = 1,
+    max_gap_frames: int | None = None,
 ) -> dict[Track, int]:
-    """Write one CSV per camera and return (camera, local ID) -> global ID."""
+    """Return each local track's first global ID. The CSVs contain the ID at every frame."""
     if not 0 <= threshold <= 1 or min_overlap < 0:
         raise ValueError("Expected threshold in [0, 1] and min_overlap >= 0")
     if output.resolve() == tracks.resolve():
@@ -184,15 +185,13 @@ def run_association(
         raise ValueError(f"Inconsistent embedding dimensions: {sorted(dimensions)}")
 
     global_ids, links = _associate(frames, vectors, threshold, min_overlap, max_tracks_per_camera)
-    write_global_tracks(output, tables, global_ids)
-    group_sizes = Counter(global_ids.values())
+    first_ids, stats = write_global_tracks(output, tables, global_ids, max_gap_frames)
     report = {
         "threshold": threshold,
         "min_overlap": min_overlap,
         "max_tracks_per_camera": max_tracks_per_camera,
         "local_tracks": len(frames),
-        "global_tracks": len(group_sizes),
-        "multi_camera_ids": sum(size > 1 for size in group_sizes.values()),
+        **stats,
         "without_embedding": len(frames) - sum(map(len, vectors.values())),
         "links": [
             {
@@ -210,11 +209,53 @@ def run_association(
     print(f"{report['multi_camera_ids']} IDs shared across cameras")
     print(f"{report['without_embedding']} tracks without usable embeddings kept as separate IDs")
     print(f"Saved {len(tables)} camera CSVs and associations.json to {output}")
-    return global_ids
+    return first_ids
 
 
-def write_global_tracks(output: Path, tables: dict, global_ids: dict[Track, int]) -> None:
-    """Append the group ID without changing the order or fields of local observations."""
+def _id_timeline(
+    observed: dict[int, set[int]], max_gap_frames: int,
+) -> tuple[dict[tuple[int, int], int], list[dict]]:
+    """Split each provisional ID on gaps in the union of its cameras' observations."""
+    if max_gap_frames < 0:
+        raise ValueError("max_gap_frames must be nonnegative")
+    next_id = max(observed, default=0) + 1
+    timeline, splits = {}, []
+    for original in sorted(observed):
+        current = original
+        last = None
+        for frame in sorted(observed[original]):
+            if last is not None and frame - last - 1 > max_gap_frames:
+                splits.append({
+                    "original_global_track_id": original,
+                    "locked_global_track_id": current,
+                    "new_global_track_id": next_id,
+                    "last_seen_frame": last,
+                    "return_frame": frame,
+                    "missing_frames": frame - last - 1,
+                })
+                current = next_id
+                next_id += 1
+            timeline[original, frame] = current
+            last = frame
+    return timeline, splits
+
+
+def write_global_tracks(
+    output: Path, tables: dict, global_ids: dict[Track, int], max_gap_frames: int | None = None,
+) -> tuple[dict[Track, int], dict]:
+    """Apply the global inactivity limit after all links are known, preserving CSV order."""
+    timeline, splits = {}, []
+    if max_gap_frames is not None:
+        observed = defaultdict(set)
+        for camera, (_, rows) in tables.items():
+            for row in rows:
+                original = global_ids[camera, int(row["local_track_id"])]
+                observed[original].add(int(row["frame_id"]))
+        timeline, splits = _id_timeline(observed, max_gap_frames)
+
+    cameras = defaultdict(set)
+    first_seen = {}
+    first_ids = {}
     output.mkdir(parents=True, exist_ok=True)
     for camera, (fields, rows) in tables.items():
         with (output / f"{camera}.csv").open("w", newline="", encoding="utf-8") as stream:
@@ -222,7 +263,22 @@ def write_global_tracks(output: Path, tables: dict, global_ids: dict[Track, int]
             writer.writeheader()
             for row in rows:
                 key = (camera, int(row["local_track_id"]))
-                writer.writerow({**row, "global_track_id": global_ids[key]})
+                frame = int(row["frame_id"])
+                original = global_ids[key]
+                assigned = original if max_gap_frames is None else timeline[original, frame]
+                cameras[assigned].add(camera)
+                if key not in first_seen or frame < first_seen[key]:
+                    first_seen[key] = frame
+                    first_ids[key] = assigned
+                writer.writerow({**row, "global_track_id": assigned})
+    if max_gap_frames is not None:
+        print(f"Locked {len(splits)} IDs after gaps longer than {max_gap_frames} frames")
+    return first_ids, {
+        "max_gap_frames": max_gap_frames,
+        "global_tracks": len(cameras),
+        "multi_camera_ids": sum(len(views) > 1 for views in cameras.values()),
+        "id_splits": splits,
+    }
 
 
 def main() -> None:
@@ -240,17 +296,22 @@ def main() -> None:
     )
     parser.add_argument("--threshold", type=float, default=0.655, help="Minimum cosine similarity")
     parser.add_argument(
-        "--min-overlap", type=int, default=13, help="Minimum shared frames, 0 disables time filtering"
+        "--min-overlap", type=int, default=13, help="Minimum shared frames, 0 allows disjoint tracks"
     )
     parser.add_argument(
         "--max-tracks-per-camera", type=int, default=0,
         help="Local tracks per global ID in one view. 0 allows any number with disjoint frames",
     )
+    parser.add_argument(
+        "--max-gap-frames", type=int, default=None,
+        help="Maximum consecutive frames absent from all cameras before a fresh ID is required. "
+             "0 requires consecutive appearances. Omit to disable.",
+    )
     args = parser.parse_args()
     try:
         run_association(
             args.tracks, args.embeddings, args.output, args.threshold, args.min_overlap,
-            args.max_tracks_per_camera,
+            args.max_tracks_per_camera, args.max_gap_frames,
         )
     except (OSError, ValueError, pickle.UnpicklingError, EOFError) as exc:
         parser.error(str(exc))
