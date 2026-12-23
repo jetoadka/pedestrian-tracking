@@ -1,5 +1,7 @@
 # Multi-camera pedestrian tracking on WILDTRACK
 
+https://github.com/jetoadka/pedestrian-tracking
+
 This project tracks pedestrians across seven synchronized cameras. The main pipeline
 uses YOLO for detection, ByteTrack for tracking within each camera, and camera
 calibration to filter observations and link people across views. TrackEval scores
@@ -239,6 +241,26 @@ python -m src.evaluation.run_evaluation --dataset Wildtrack_dataset --tracks out
 ```
 
 ## Optional modules
+
+### Evaluate pedestrian detections
+
+[run_detection_evaluation.py](src/evaluation/run_detection_evaluation.py)
+compares YOLO boxes with WILDTRACK annotations before and after ground-plane
+filtering. Run it after step 1. The evaluator applies the filter internally, so
+you can check detection quality without running the tracker.
+
+```shell
+python -m src.evaluation.run_detection_evaluation --dataset Wildtrack_dataset --detections outputs/wildtrack/detections --output outputs/wildtrack/evaluation/detection
+```
+
+To use the saved detections, set `--detections outputs/detections`. After step 3,
+you can also add `--filtered-tracks outputs/wildtrack/filtered_local` to compare
+the filtered ByteTrack boxes using the same matching rules. Track IDs are ignored.
+
+**Output** — `metrics.json` reports precision, recall and F1 at IoU 0.50, plus
+AP50, AP75 and AP50:95 for each camera and all cameras combined.
+`confidence.csv` shows how precision, recall and F1 change as the confidence
+threshold increases from 0.10 to 1.00.
 
 ### Inspect one camera
 
